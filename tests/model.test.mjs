@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {newIncident,addEvent,derive,currentAction,needsCpr,effectiveEvents,blankDb,saveDb,STORAGE_KEY,validateBackup,mergeBackup,ADULT_TEMPLATE} from '../dist/model.js';
+import {newIncident,addEvent,derive,currentAction,needsCpr,effectiveEvents,blankDb,saveDb,STORAGE_KEY,validateBackup,mergeBackup,ADULT_TEMPLATE,templateFor,iso} from '../dist/model.js';
 const setup=()=>newIncident();
 const event=(i,t,v)=>addEvent(i,t,v,`${t}:${v}`);
 const arrest=()=>{const i=setup();event(i,'response','no');event(i,'breath','abnormal');return i;};
@@ -69,7 +69,7 @@ test('記録終了だけでは圧迫を停止しない',()=>{
 test('訂正は原本・記録時刻を保持し、観察結果を更新',()=>{
  const i=setup(),original=event(i,'breath','normal'),copy=structuredClone(original);
  addEvent(i,'correction','amend','訂正',{targetId:original.id,patch:{value:'unknown',label:'呼吸：わからない',occurredAt:'2026-10-20T01:00:00Z'},reason:'再確認'});
- assert.deepEqual(i.events[0],copy);assert.equal(derive(i).breath,'unknown');assert.equal(effectiveEvents(i)[0].occurredAt,'2026-10-20T01:00:00Z');
+ assert.deepEqual(i.events[0],copy);assert.equal(derive(i).breath,'unknown');assert.equal(effectiveEvents(i)[0].occurredAt,'2026-10-20T01:00:00.000Z');
 });
 test('補記した過去のショックを現在のAED指示にしない',()=>{
  const i=arrest();event(i,'cpr','compressing');addEvent(i,'shock','historical','過去のショック',{historical:true,occurredAt:'2026-10-20T01:00:00Z'});
@@ -100,19 +100,18 @@ test('保存成功時だけ成功を返し、失敗した記録はメモリに�
  assert.equal(saveDb(memory,db,0).conflict,true);
 });
 test('複合事象・詳細展開・スクロール・時刻・テンプレートを復元',()=>{
- const db=blankDb(),i=arrest();db.incidents.push(i);i.open={response:true,call:true};i.scroll=678;i.branches.push({kind:'fire',scope:'同じ場所',template:{name:'火災',sources:[]}});
+ const db=blankDb(),i=arrest();db.incidents.push(i);i.open={response:true,call:true};i.scroll=678;i.branches.push({kind:'fire',addedAt:iso(),template:templateFor('fire')});
  const restored=validateBackup(JSON.parse(JSON.stringify(db)));
  assert.deepEqual(restored.incidents[0],i);assert.equal(i.template.id,ADULT_TEMPLATE.id);
 });
 test('別対象・衝突したIDを自動統合せず別コピーにする',()=>{
- const db=blankDb(),i=arrest();db.incidents.push(i);const incoming=structuredClone(db);incoming.incidents[0].subject='別の記録';
+ const db=blankDb(),i=arrest();db.incidents.push(i);const incoming=structuredClone(db);event(incoming.incidents[0],'arrival','arrived');
  const result=mergeBackup(db,incoming);
  assert.equal(result.db.incidents.length,2);assert.notEqual(result.db.incidents[0].id,result.db.incidents[1].id);
- assert.equal(result.db.incidents[0].subject,'');assert.equal(mergeBackup(db,db).skipped,1);
+ assert.equal('subject' in result.db.incidents[0],false);assert.equal(mergeBackup(db,db).skipped,1);
 });
 test('不正な復元ファイル・訂正パッチを拒否',()=>{
  assert.throws(()=>validateBackup({schema:99,incidents:[]}));
  const db=blankDb(),i=arrest();db.incidents.push(i);
- addEvent(i,'correction','amend','invalid',{targetId:i.events[0].id,patch:{type:'shock',occurredAt:new Date().toISOString()}});
- assert.throws(()=>validateBackup(db));
+ assert.throws(()=>addEvent(i,'correction','amend','invalid',{targetId:i.events[0].id,patch:{type:'shock',occurredAt:new Date().toISOString()}}));
 });
