@@ -136,8 +136,10 @@ function medicalPhase(s,i){
  if(pendingCpr)return 'cpr';
  if(restored.has(i.id)||['analyzing','shock','resume'].includes(s.aed))return 'aed';
  if(s.response==='yes'||s.breath==='normal')return 'recovery';
- if(pendingAed||s.actions.power||s.actions.pads)return 'aed';
- if(needsCpr(s)||s.cpr==='compressing')return s.transport==='arrived'?'aed':'cpr';
+ if(pendingAed)return 'aed';
+ // AED transport or earlier pad records must not displace ongoing compressions.
+ // The AED phase can always be opened independently, including during CPR.
+ if(needsCpr(s)||s.cpr==='compressing')return 'cpr';
  if(s.response==='no'||s.response==='unknown')return 'breath';
  return 'initial';
 }
