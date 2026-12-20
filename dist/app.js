@@ -34,6 +34,8 @@ let loadError=storageAvailable?'':'保存済みデータを読み込めません
 let currentId=db.activeId,saveStatus='未保存',saveError=loadError,uiMessage='',offlineReady=false;
 let restored=new Set(db.incidents.filter(i=>['analyzing','shock','resume'].includes(derive(i).aed)).map(i=>i.id));
 let showClose=false,pendingCpr=false,pendingAed=false,editId=null,importDraft=null,homeOpen={},homeScroll=0,ignoreDetails=false;
+// Display preferences only: never written into incident records or exports.
+const fullGuides=new Set(),manualPhases=new Map();
 let lastControl=null;
 const incident=()=>db.incidents.find(i=>i.id===currentId);
 const adult=i=>i.kind==='medical'||i.branches.some(b=>b.kind==='medical');
@@ -50,7 +52,7 @@ function updateSaveLabel(){
  const box=$('#save-error');if(box){box.hidden=!saveError;box.innerHTML=saveError?`${esc(saveError)} <button class="btn compact" data-cmd="export">記録を書き出す</button>`:'';}
 }
 function btn(label,cmd,opts={}){return `<button type="button" class="btn ${opts.class||''}" data-cmd="${cmd}" ${opts.attrs||''} ${opts.disabled?'disabled':''}>${opts.icon?icon(opts.icon):''}${label}</button>`;}
-function choice(label,type,value,selected,card=''){return btn(esc(label),'record',{class:selected===value?'selected':'',attrs:`data-type="${type}" data-value="${esc(value)}" data-label="${esc(label)}" data-card="${card}" aria-pressed="${selected===value}"`,disabled:!editable()});}
+function choice(label,type,value,selected,card='',displayLabel=label){return btn(esc(displayLabel),'record',{class:selected===value?'selected':'',attrs:`data-type="${type}" data-value="${esc(value)}" data-label="${esc(label)}" data-card="${card}" aria-label="${esc(label)}" aria-pressed="${selected===value}"`,disabled:!editable()});}
 function action(label,type,value=type,opts={}){return btn(label,'record',{...opts,attrs:`data-type="${type}" data-value="${esc(value)}" data-label="${esc(opts.label||label)}" ${opts.attrs||''}`,disabled:!editable()||opts.disabled});}
 function details(key,label,body,common=true){
  const i=incident();const open=(i?i.open:homeOpen)[key];
@@ -97,7 +99,7 @@ function transportLane(s){
 }
 
 function breathCard(s){
- return card('breath','普段どおりの呼吸は？',`<p class="instruction">胸・お腹の動き：10秒以内</p><p class="caption">しゃくりあげる呼吸は異常。</p><div class="button-group choices">${Object.entries(BREATH).map(([v,l])=>choice(l,'breath',v,s.breath)).join('')}</div><div class="branch-hint urgent"><b>反応なし・不明 ＋ 呼吸なし・異常・不明</b> → 胸骨圧迫</div><div class="branch-hint"><b>反応なし・普段どおりの呼吸</b> → 呼吸を繰り返し確認し、救急隊を待つ</div>`,{step:'3',class:(!s.breath&&s.response!=='yes')?'active':'',detail:'<p>10秒間待つ必要はありません。呼吸が変化したら再確認し、必要な処置へ。反応がある場合は状態に応じた手当・通報・観察を行います。119の通信指令員の指示を優先。</p>'});
+ return card('breath','普段どおりの呼吸は？',`<p class="instruction">胸・お腹の動き：10秒以内</p><p class="caption">しゃくりあげる呼吸は異常。</p><div class="button-group choices">${Object.entries(BREATH).map(([v,l])=>choice(l,'breath',v,s.breath,'',v==='abnormal'?'異常・なし':l)).join('')}</div><div class="branch-hint urgent"><b>反応なし・不明 ＋ 呼吸なし・異常・不明</b> → 胸骨圧迫</div><div class="branch-hint"><b>反応なし・普段どおりの呼吸</b> → 呼吸を繰り返し確認し、救急隊を待つ</div>`,{step:'3',detail:'<p>10秒間待つ必要はありません。呼吸が変化したら再確認し、必要な処置へ。反応がある場合は状態に応じた手当・通報・観察を行います。119の通信指令員の指示を優先。</p>'});
 }
 
 function cprCard(s){
@@ -125,9 +127,37 @@ function recoveryCard(s){
  ${s.recheck?`<div class="notice mt"><strong>呼吸を10秒以内で再確認</strong><div class="stack mt">${Object.entries(BREATH).map(([v,l])=>choice(l,'breath',v,s.breath)).join('')}</div></div>`:''}<p class="caption mt">AEDは電源ON・パッドは貼ったまま。</p><div class="button-group">${action(s.arrived?'✓ 到着済み':'救急隊が到着','arrival','arrival',{label:'救急隊が到着した'})}${btn(s.handed?'✓ 引き継ぎ済み':'処置を引き継いだ','handover',{class:'primary',disabled:!editable()||s.handed})}</div><p class="caption mt">到着だけでは処置を終了しない。</p>`,{step:'6',detail:'<p>呼吸を確認し直し、普段どおりなら状態の変化を観察。普段どおりでない、または不明なら必要な胸骨圧迫に戻ります。救急隊へ状態・処置・時刻を伝えます。</p>'});
 }
 
+// The phase selection only changes presentation. All instructions remain
+// available immediately, with no required input or sequential gate.
+function medicalPhase(s,i){
+ if(s.handed)return 'recovery';
+ if(s.safety==='danger')return 'initial';
+ if(s.recheck)return 'recovery';
+ if(pendingCpr)return 'cpr';
+ if(restored.has(i.id)||['analyzing','shock','resume'].includes(s.aed))return 'aed';
+ if(s.response==='yes'||s.breath==='normal')return 'recovery';
+ if(pendingAed||s.actions.power||s.actions.pads)return 'aed';
+ if(needsCpr(s)||s.cpr==='compressing')return s.transport==='arrived'?'aed':'cpr';
+ if(s.response==='no'||s.response==='unknown')return 'breath';
+ return 'initial';
+}
+function guidePhase(i,key,name,hint,body,focus,all,ico){
+ const recommended=key===focus;
+ const expanded=all||recommended||manualPhases.get(i.id)?.has(key);
+ return `<details class="guide-phase ${recommended?'is-current':''}" data-phase="${key}" ${expanded?'open':''}><summary><span class="phase-icon">${icon(ico)}</span><span class="phase-text"><strong>${name}</strong><small>${hint}</small></span><span class="phase-chevron" aria-hidden="true">›</span></summary><div class="phase-content">${body}</div></details>`;
+}
 function medicalFlow(s){
- let urgent = s.response==='no'||s.response==='unknown';
- return `<div class="flow-heading"><h2>成人の救命対応</h2><p>行動優先・記録は後から</p></div><section class="simple-flow" aria-label="成人の救命フローチャート"><div class="central-top">${medicalTop(s)}</div><div class="parallel-panel ${urgent?'attention':''}"><div class="parallel-title"><strong>反応なし・不明なら並行して対応</strong><span>完了を待たず呼吸確認・処置へ</span></div><div class="parallel-cards"><div>${callLane(s)}</div><div>${transportLane(s)}</div></div></div><div class="flow-main">${breathCard(s)}${arrow()}${cprCard(s)}${arrow()}${aedCard(s)}${arrow()}${recoveryCard(s)}</div></section>`;
+ const i=incident(),focus=medicalPhase(s,i),all=fullGuides.has(i.id);
+ const urgent=s.response==='no'||s.response==='unknown';
+ const phase=(key,name,hint,body,ico)=>guidePhase(i,key,name,hint,body,focus,all,ico);
+ return `<section class="simple-flow phase-flow" aria-label="成人の救命フローチャート"><div class="flow-heading flow-toolbar"><h2>救命の手順</h2>${btn(all?'必要な手順を表示':'全手順を表示','toggle-full-guide',{class:'quiet compact',attrs:`aria-pressed="${all}"`})}</div><p class="guide-help">どの手順も選べます。入力より行動を優先。</p>
+ ${phase('initial','安全・反応','危険がないか、呼びかけに反応するか',`<div class="central-top">${medicalTop(s)}</div>`,'shield')}
+ ${phase('help','119番・AED手配','反応なし・不明なら応援・通報・AEDを依頼',`<div class="parallel-panel ${urgent?'attention':''}"><div class="parallel-title"><strong>呼吸確認・処置と並行</strong><span>通報・AED到着を待たずに必要な対応へ</span></div><div class="parallel-cards"><div>${callLane(s)}</div><div>${transportLane(s)}</div></div></div>`,'phone')}
+ ${phase('breath','呼吸の確認','胸・お腹の動き｜10秒以内',breathCard(s),'lungs')}
+ ${phase('cpr','胸骨圧迫','反応なし・不明 ＋ 呼吸なし・異常・不明',cprCard(s),'heart')}
+ ${phase('aed','AEDを使う','機器の音声に従う',aedCard(s),'aed')}
+ ${phase('recovery','継続・引き継ぎ','状態の変化を確認し、必要な対応を続ける',recoveryCard(s),'people')}
+ </section>`;
 }
 function sourceBlock(template,key,recorded=template){
  return details(key,'採用した手順・版・参照資料を開く',`<p><strong>${esc(template.name)}</strong></p><p>現在表示する案内：${esc(template.edition)}<br>資料確認日：${esc(template.checkedAt)}</p>${recorded.id!==template.id?`<p class="notice mt">この事案を開始した時の記録版：${esc(recorded.edition)}。当時の版と記録は変更せず、画面の案内は最新実装版を表示します。</p>`:''}<p class="small subtle">${esc(template.scope||'')}</p><ul class="sources-list">${template.sources.map(s=>`<li><a href="${esc(/^https:\/\//.test(s.url)?s.url:'#')}" rel="noreferrer">${esc(s.name)}</a><small>${esc(s.edition)}</small></li>`).join('')}</ul><p class="small subtle">開始時の参照版を事案ごとに保持します。外部資料のリンクはオンライン時に閲覧できます。</p>`,false);
@@ -170,9 +200,9 @@ function incidentPage(){
  let a=isAdult?currentAction(s,restored.has(i.id)):hazardCurrent(i);
  if(isAdult&&s.safety==='danger'&&!s.handed) a={title:'危険に近づかない',detail:'安全を確保し、専門機関に通報。',tone:'red'};
  return `<main id="main" class="layout"><nav class="breadcrumbs" aria-label="現在地"><button data-cmd="home">事象を選ぶ</button> <span aria-hidden="true"> / </span> ${t.name} <span aria-hidden="true"> / </span> 対応ページ</nav><div class="incident-title-row"><div class="incident-title"><span class="incident-symbol">${icon(t.icon)}</span><div><h1>${t.name}</h1><div class="incident-meta"><span class="badge ${i.mode==='training'?'training':'red'}">${i.mode==='training'?'訓練':'実対応'}</span><span>${isAdult?'成人の救命対応':t.subtitle}</span><span>開始 ${time(i.startedAt)}</span><span>${i.closedAt?'記録終了':'対応中'}</span></div></div></div></div>
- ${i.mode==='training'?'<div class="notice warn training-strip"><strong>訓練モード</strong>　このページの通報操作から実際の電話は発信されません。</div>':''}
+ ${i.mode==='training'?'<div class="notice warn training-strip"><strong>訓練モード</strong>　実際の電話発信はありません。</div>':''}
  ${i.closedAt?`<div class="notice warn mb"><strong>対応記録を終了した事案です。</strong> 下の${isAdult?'処置状態':'対応状況'}は最終記録です。記録終了は${isAdult?'処置':'対応'}を止める指示ではありません。</div>`:''}
- <div class="current-action ${a.tone==='red'?'red':''}"><div class="current-text" role="status" aria-live="polite"><div class="current-label">${i.closedAt?'最終記録':'今すること'}</div><h2>${a.title}</h2><p>${a.detail}</p></div><div class="current-call">${callButton(i)}</div></div>
+ <div class="current-action ${a.tone==='red'?'red':''}"><div class="current-label">${i.closedAt?'最終記録':'今すること'}</div><div class="current-call">${callButton(i)}</div><div class="current-text" role="status" aria-live="polite"><h2>${a.title}</h2><p>${a.detail}</p></div></div>
  <div id="toast" role="status">${esc(uiMessage)}</div>
  ${i.kind==='medical'?medicalFlow(s):hazardFlow(i.kind,i.template)}
  ${i.branches.map(b=>`<section class="added-branch"><div class="row"><span class="badge blue">複合事象</span><h2>${TYPES[b.kind].name}</h2></div>${b.kind==='medical'?medicalFlow(s):hazardFlow(b.kind,b.template)}</section>`).join('')}
@@ -193,7 +223,12 @@ function message(text){
 }
 function log(type,value,label,extra={}){
  const i=incident();if(!i||i.closedAt)return;
+ const oldPhase=i.kind==='medical'?medicalPhase(derive(i),i):null;
  addEvent(i,type,value,label,extra);persist();render();
+ // Keep the newly recommended phase in view after an observation changes.
+ if(oldPhase&&oldPhase!==medicalPhase(derive(incident()),incident())&&!fullGuides.has(i.id)){
+   requestAnimationFrame(()=>document.querySelector('.guide-phase.is-current')?.scrollIntoView?.({block:'start'}));
+ }
 }
 function start(kind,mode){
  if(incident())incident().scroll=window.scrollY;else homeScroll=window.scrollY;
@@ -229,6 +264,7 @@ document.addEventListener('click',event=>{
  const cmd=control.dataset.cmd,i=incident(),s=i?derive(i):null;
  switch(cmd){
  case 'home':goHome();break;
+ case 'toggle-full-guide':if(i){if(fullGuides.has(i.id))fullGuides.delete(i.id);else fullGuides.add(i.id);render();}break;
  case 'start':start(control.dataset.kind,control.dataset.mode);break;
  case 'resume':resume(control.dataset.id);break;
  case 'export':backup();break;
@@ -368,6 +404,12 @@ document.addEventListener('change',async event=>{
 document.addEventListener('toggle',event=>{
  const el=event.target;if(ignoreDetails||!el.matches('details'))return;
  if(el.dataset.homeDetail){homeOpen[el.dataset.homeDetail]=el.open;return;}
+ if(el.dataset.phase&&incident()){
+   if(!el.isConnected||fullGuides.has(incident().id)||el.classList.contains('is-current'))return;
+   const set=manualPhases.get(incident().id)||new Set();
+   if(el.open)set.add(el.dataset.phase);else set.delete(el.dataset.phase);
+   manualPhases.set(incident().id,set);return;
+ }
  const i=incident();if(i&&el.dataset.detail){i.open[el.dataset.detail]=el.open;persist();}
 },true);
 let scrollTimer;
@@ -393,7 +435,7 @@ if(storageAvailable)persist();
 if(incident())requestAnimationFrame(()=>window.scrollTo(0,incident().scroll||0));
 if('serviceWorker' in navigator){
  navigator.serviceWorker.register('./sw.js').then(()=>navigator.serviceWorker.ready).then(async()=>{
-   const cache=await caches.open('action-os-shell-v2');
+   const cache=await caches.open('action-os-shell-v3');
    offlineReady=!!(await cache.match(new URL('./app.js',location.href)));
    const status=$('#offline-status');if(status&&offlineReady)status.textContent='オフライン準備済み。この端末の同じブラウザーで、通信がなくても利用できます。';
    const foot=$('.footer');if(foot)foot.outerHTML=footer();
