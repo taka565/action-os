@@ -77,6 +77,33 @@ test('記録欄を初期状態で折りたたむが内容は保持し、展開�
   assert.match(expanded.html, /<details class="record-drawer" data-detail="record-panel"\s+open>/);
 });
 
+const visiblePhases = html => [...html.matchAll(/<details class="guide-phase[^\"]*" data-phase="([^\"]+)"\s+open>/g)].map(m=>m[1]);
+test('救命案内は最初に安全・反応だけ展開し、残りはワンタップで開ける', async () => {
+  const {html}=await renderCase();
+  assert.deepEqual(visiblePhases(html),['initial']);
+  for(const phase of ['initial','help','breath','cpr','aed','recovery'])assert.match(html,new RegExp(`data-phase="${phase}"`));
+  assert.match(html,/全手順を表示/);
+  assert.match(html,/data-cmd="cpr-start"/);
+  assert.match(html,/data-cmd="analysis-request"/);
+  assert.match(html,/入力より行動を優先/);
+});
+test('反応・呼吸・AEDの状態に応じ優先手順を展開する',async()=>{
+  assert.deepEqual(visiblePhases((await renderCase({events:[['response','no']]})).html),['breath']);
+  assert.deepEqual(visiblePhases((await renderCase({events:[['response','no'],['breath','abnormal']]})).html),['cpr']);
+  assert.deepEqual(visiblePhases((await renderCase({events:[['response','no'],['breath','abnormal'],['analysis','analyzing']]})).html),['aed']);
+  assert.deepEqual(visiblePhases((await renderCase({events:[['response','no'],['breath','abnormal'],['safety','danger']]})).html),['initial']);
+  assert.deepEqual(visiblePhases((await renderCase({events:[['response','no'],['breath','normal']]})).html),['recovery']);
+});
+test('全手順表示は記録不要で切り替えられる',async()=>{
+  const ctx=await renderCase();
+  const before=ctx.storage.get(STORAGE_KEY);
+  clickCommand(ctx,'toggle-full-guide');
+  assert.deepEqual(visiblePhases(ctx.app.innerHTML),['initial','help','breath','cpr','aed','recovery']);
+  assert.equal(ctx.storage.get(STORAGE_KEY),before);
+  clickCommand(ctx,'toggle-full-guide');
+  assert.deepEqual(visiblePhases(ctx.app.innerHTML),['initial']);
+});
+
 test('復元時に前回のAEDの指示を現在の指示として再表示しない', async () => {
   const { html, current } = await renderCase({ events: [['response','no'], ['breath','abnormal'], ['analysis','analyzing']] });
   assert.match(current, /確認/);
