@@ -91,6 +91,8 @@ test('反応・呼吸・AEDの状態に応じ優先手順を展開する',async(
   assert.deepEqual(visiblePhases((await renderCase({events:[['response','no']]})).html),['breath']);
   assert.deepEqual(visiblePhases((await renderCase({events:[['response','no'],['breath','abnormal']]})).html),['cpr']);
   assert.deepEqual(visiblePhases((await renderCase({events:[['response','no'],['breath','abnormal'],['analysis','analyzing']]})).html),['aed']);
+  assert.deepEqual(visiblePhases((await renderCase({events:[['response','no'],['breath','abnormal'],['transport','arrived']]})).html),['cpr']);
+  assert.deepEqual(visiblePhases((await renderCase({events:[['response','no'],['breath','abnormal'],['aed-power','aed-power'],['pads','pads'],['analysis','analyzing'],['aed-instruction','no-shock'],['cpr','compressing']]})).html),['cpr']);
   assert.deepEqual(visiblePhases((await renderCase({events:[['response','no'],['breath','abnormal'],['safety','danger']]})).html),['initial']);
   assert.deepEqual(visiblePhases((await renderCase({events:[['response','no'],['breath','normal']]})).html),['recovery']);
 });
